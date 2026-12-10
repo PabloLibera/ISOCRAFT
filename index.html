@@ -343,12 +343,10 @@
     #pov-crosshair::before { top: 6px; left: 0; width: 14px; height: 2px; }
     #pov-crosshair::after { left: 6px; top: 0; width: 2px; height: 14px; }
 
-    /* Botón POV en móviles */
-    #btn-pov {
+    /* Botón POV y Centrar Vista Libre en móviles */
+    #btn-pov, #btn-cam-reset {
       position: fixed;
       bottom: 214px;
-      left: 16px;
-      width: 52px;
       height: 40px;
       border-radius: 8px;
       background: rgba(15, 22, 17, 0.82);
@@ -362,6 +360,10 @@
       justify-content: center;
       pointer-events: auto;
       touch-action: none;
+      box-shadow: 0 3px 0 #0a0f0b;
+    }
+    #btn-pov { left: 16px; width: 52px; }
+    #btn-cam-reset { left: 76px; width: 44px; font-size: 15px; }
       box-shadow: 0 3px 8px rgba(0,0,0,0.5);
     }
     #btn-pov.active {
@@ -662,6 +664,7 @@
   <!-- Controles Táctiles -->
   <div id="touch-controls">
     <button class="touch-btn" id="btn-pov" title="Cambiar vista Primera Persona (POV)">POV</button>
+    <button class="touch-btn" id="btn-cam-reset" title="Centrar Vista Libre">🎯</button>
     <div id="joystick-zone">
       <div id="joystick-base">
         <div id="joystick-stick"></div>
@@ -761,6 +764,8 @@
 
     let currentCameraAngle = Math.PI / 4;
     let targetCameraAngle = Math.PI / 4;
+    let cameraHeightOffset = 0;
+    let targetCameraHeightOffset = 0;
     const CAMERA_RADIUS = 28;
     const CAMERA_HEIGHT = 24;
 
@@ -771,6 +776,17 @@
         targetCameraAngle += deltaAngle;
       }
       playSound('footstep');
+    }
+
+    function resetFreeCameraView() {
+      if (isFirstPerson) {
+        povPitch = 0;
+      } else {
+        targetCameraAngle = Math.PI / 4;
+        targetCameraHeightOffset = 0;
+      }
+      playSound('footstep');
+      showVillageToast('🎯 Vista libre centrada');
     }
 
     window.addEventListener('resize', () => {
@@ -3500,17 +3516,9 @@
 
     let lastPovTouchX = null;
     let lastPovTouchY = null;
-    function aimPlayerAtScreenPoint(clientX, clientY, isMove = false) {
+    function aimPlayerAtScreenPoint(clientX, clientY) {
       if (isFirstPerson) {
         pointerNDC.set(0, 0);
-        if (isMove && lastPovTouchX !== null) {
-          const dx = clientX - lastPovTouchX;
-          const dy = clientY - lastPovTouchY;
-          player.facing -= dx * 0.0075;
-          povPitch = Math.max(-1.25, Math.min(1.25, povPitch - dy * 0.0065));
-        }
-        lastPovTouchX = clientX;
-        lastPovTouchY = clientY;
         raycast();
         return;
       }
@@ -3807,7 +3815,40 @@
 
     let initialPinchDist = null;
     let initialPinchFrustum = frustumSize;
-    let canvasTapTouchId = null;
+
+    const freeLookState = {
+      touchId: null,
+      startX: 0,
+      startY: 0,
+      lastX: 0,
+      lastY: 0,
+      isDragging: false,
+      lastTapTime: 0
+    };
+    const FREE_LOOK_DRAG_THRESHOLD = 10;
+
+    function executeCanvasTapAction(clientX, clientY) {
+      aimPlayerAtScreenPoint(clientX, clientY);
+      if (tryPhotographAnimalAtNDC(pointerNDC)) {
+        return;
+      }
+      const held = player.hotbar[player.selectedSlot];
+      if (held === BLOCK.FISHING_ROD) {
+        useFishingRod();
+      } else if (held === BLOCK.APPLE || held === BLOCK.CARROT) {
+        if (!checkNearbyVillagerClick()) handlePlaceBlock();
+      } else if (!checkNearbyVillagerClick()) {
+        const hitMob = trySwordAttack();
+        if (!hitMob && targetBlock) {
+          const bType = getBlock(targetBlock.wx, targetBlock.wy, targetBlock.wz);
+          if (bType === BLOCK.GEM || bType === BLOCK.DIAMOND || bType === BLOCK.APPLE || bType === BLOCK.RABBIT_MEAT || bType === BLOCK.CARROT_CROP || bType === BLOCK.CARROT) {
+            handlePlaceBlock();
+          } else if (held && held !== BLOCK.AIR && held !== BLOCK.SWORD && held !== BLOCK.AXE && held !== BLOCK.PICKAXE && held !== BLOCK.FISH && held !== BLOCK.RABBIT_MEAT) {
+            handlePlaceBlock();
+          }
+        }
+      }
+    }
 
     document.addEventListener('touchstart', e => {
       if (isPaused || inventoryOpen || tradeOpen || photoModalOpen || !started) return;
@@ -3817,7 +3858,8 @@
         initialPinchDist = Math.hypot(dx, dy);
         initialPinchFrustum = frustumSize;
         mouse.left = false;
-        canvasTapTouchId = null;
+        freeLookState.touchId = null;
+        freeLookState.isDragging = false;
         return;
       }
       for (let touch of e.changedTouches) {
@@ -3832,6 +3874,7 @@
           }
         }
         else if (id === 'btn-pov') { e.preventDefault(); togglePOV(); }
+        else if (id === 'btn-cam-reset') { e.preventDefault(); resetFreeCameraView(); }
         else if (id === 'btn-jump') keys['Space'] = true;
         else if (id === 'btn-run') keys['ShiftLeft'] = true;
         else if (id === 'btn-dash') triggerPlayerDash();
@@ -3851,31 +3894,13 @@
           setZoomLevel(frustumSize + 2.5);
           playSound('footstep');
         }
-        else if (target === canvas) {
-          canvasTapTouchId = touch.identifier;
-          aimPlayerAtScreenPoint(touch.clientX, touch.clientY, true);
-          if (tryPhotographAnimalAtNDC(pointerNDC)) {
-            canvasTapTouchId = null;
-            return;
-          }
-          const held = player.hotbar[player.selectedSlot];
-          if (held === BLOCK.FISHING_ROD) {
-            useFishingRod();
-          } else if (held === BLOCK.APPLE || held === BLOCK.CARROT) {
-            if (!checkNearbyVillagerClick()) handlePlaceBlock();
-          } else if (!checkNearbyVillagerClick()) {
-            const hitMob = trySwordAttack();
-            if (!hitMob && targetBlock) {
-              const bType = getBlock(targetBlock.wx, targetBlock.wy, targetBlock.wz);
-              if (bType === BLOCK.GEM || bType === BLOCK.DIAMOND || bType === BLOCK.APPLE || bType === BLOCK.RABBIT_MEAT || bType === BLOCK.CARROT_CROP || bType === BLOCK.CARROT) {
-                handlePlaceBlock();
-              } else if (held === BLOCK.SWORD || held === BLOCK.AXE || held === BLOCK.PICKAXE) {
-                mouse.left = true;
-              } else if (held && held !== BLOCK.AIR && held !== BLOCK.FISH && held !== BLOCK.RABBIT_MEAT) {
-                handlePlaceBlock();
-              }
-            }
-          }
+        else if (target === canvas && freeLookState.touchId === null) {
+          freeLookState.touchId = touch.identifier;
+          freeLookState.startX = touch.clientX;
+          freeLookState.startY = touch.clientY;
+          freeLookState.lastX = touch.clientX;
+          freeLookState.lastY = touch.clientY;
+          freeLookState.isDragging = false;
         }
       }
     }, { passive: false });
@@ -3885,8 +3910,33 @@
       for (let touch of e.changedTouches) {
         if (joystickInput.active && touch.identifier === joystickInput.touchId) {
           updateJoystickFromTouch(touch.clientX, touch.clientY);
-        } else if (canvasTapTouchId !== null && touch.identifier === canvasTapTouchId) {
-          aimPlayerAtScreenPoint(touch.clientX, touch.clientY);
+        } else if (freeLookState.touchId !== null && touch.identifier === freeLookState.touchId) {
+          const totalDx = touch.clientX - freeLookState.startX;
+          const totalDy = touch.clientY - freeLookState.startY;
+
+          if (!freeLookState.isDragging && Math.hypot(totalDx, totalDy) > FREE_LOOK_DRAG_THRESHOLD) {
+            freeLookState.isDragging = true;
+            mouse.left = false;
+            breakProgress = 0;
+          }
+
+          if (freeLookState.isDragging) {
+            const deltaX = touch.clientX - freeLookState.lastX;
+            const deltaY = touch.clientY - freeLookState.lastY;
+
+            if (isFirstPerson) {
+              player.facing -= deltaX * 0.0075;
+              povPitch = Math.max(-1.25, Math.min(1.25, povPitch - deltaY * 0.0065));
+              pointerNDC.set(0, 0);
+            } else {
+              targetCameraAngle -= deltaX * 0.0085;
+              currentCameraAngle = targetCameraAngle;
+              targetCameraHeightOffset = Math.max(-11, Math.min(14, targetCameraHeightOffset + deltaY * 0.055));
+            }
+          }
+
+          freeLookState.lastX = touch.clientX;
+          freeLookState.lastY = touch.clientY;
         }
       }
       if (e.touches.length === 2 && initialPinchDist && !joystickInput.active) {
@@ -3906,12 +3956,23 @@
         if (joystickInput.active && touch.identifier === joystickInput.touchId) {
           resetJoystick();
         }
-        if (canvasTapTouchId !== null && touch.identifier === canvasTapTouchId) {
-          canvasTapTouchId = null;
-          lastPovTouchX = null;
-          lastPovTouchY = null;
+        if (freeLookState.touchId !== null && touch.identifier === freeLookState.touchId) {
+          const wasDragging = freeLookState.isDragging;
+          freeLookState.touchId = null;
+          freeLookState.isDragging = false;
           mouse.left = false;
           breakProgress = 0;
+
+          if (!wasDragging) {
+            const now = performance.now();
+            if (now - freeLookState.lastTapTime < 280) {
+              resetFreeCameraView();
+              freeLookState.lastTapTime = 0;
+            } else {
+              freeLookState.lastTapTime = now;
+              executeCanvasTapAction(touch.clientX, touch.clientY);
+            }
+          }
         }
         const id = touch.target.id;
         if (id === 'btn-jump') keys['Space'] = false;
@@ -4435,6 +4496,13 @@
         currentCameraAngle = targetCameraAngle;
       }
 
+      const hDiff = targetCameraHeightOffset - cameraHeightOffset;
+      if (Math.abs(hDiff) > 0.001) {
+        cameraHeightOffset += hDiff * Math.min(1, dt * 12);
+      } else {
+        cameraHeightOffset = targetCameraHeightOffset;
+      }
+
       const target = player.pos.clone();
       const offsetX = Math.sin(currentCameraAngle) * CAMERA_RADIUS;
       const offsetZ = Math.cos(currentCameraAngle) * CAMERA_RADIUS;
@@ -4467,7 +4535,8 @@
           povCamera.position.z + Math.cos(player.facing) * cosPitch * lookDist
         );
       } else {
-        isoCamera.position.set(target.x + offsetX + shakeX, target.y + CAMERA_HEIGHT + shakeY, target.z + offsetZ + shakeZ);
+        const effectiveHeight = Math.max(10, Math.min(38, CAMERA_HEIGHT + cameraHeightOffset));
+        isoCamera.position.set(target.x + offsetX + shakeX, target.y + effectiveHeight + shakeY, target.z + offsetZ + shakeZ);
         isoCamera.lookAt(target.x + shakeX * 0.5, target.y + shakeY * 0.5, target.z + shakeZ * 0.5);
       }
 
@@ -7581,6 +7650,11 @@
       playerResources.torches = 3;
       playerResources.fences = 4;
       playerResources.campfires = 1;
+
+      currentCameraAngle = Math.PI / 4;
+      targetCameraAngle = Math.PI / 4;
+      cameraHeightOffset = 0;
+      targetCameraHeightOffset = 0;
 
       updateChunks(player.pos.x, player.pos.z);
       const spawnGround = getGroundSurfaceY(player.pos.x, 28, player.pos.z);
